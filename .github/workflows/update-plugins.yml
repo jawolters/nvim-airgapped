@@ -2,7 +2,7 @@ name: Update plugins
 
 on:
   schedule:
-    - cron: '0 7 1-7 * 0'   # first Sunday of the month, 08:00 CET (07:00 UTC)
+    - cron: '0 7 * * 0'     # Sundays 07:00 UTC; the job keeps only the first of the month
   workflow_dispatch:
 
 jobs:
@@ -11,11 +11,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      pull-requests: write
 
     steps:
       - uses: actions/checkout@v4
-        with:
-          token: ${{ secrets.RELEASE_TOKEN }}
 
       - uses: cachix/install-nix-action@v30
         with:
@@ -27,6 +26,12 @@ jobs:
       - name: Update flake.lock
         id: update
         run: |
+          # cron cannot express "first Sunday" (day-of-month and weekday are ORed).
+          # Without the "changed" output, all following steps are skipped.
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$(date -u +%-d)" -gt 7 ]; then
+            exit 0
+          fi
+
           cp flake.lock flake.lock.before
 
           nix flake update \
@@ -57,17 +62,16 @@ jobs:
           " >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Commit and tag release
+      # Never tag or push to main here: the PR runs the tests, and build.yml
+      # releases once it has been reviewed and merged.
+      # RELEASE_TOKEN, because PRs opened with GITHUB_TOKEN start no workflows.
+      - name: Open pull request
         if: steps.update.outputs.changed == 'true'
-        run: |
-          VERSION="v$(date -u +%Y.%m.%d)"
-
-          git config user.name  "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-
-          git add flake.lock
-          git commit -m "chore: nix flake update ${VERSION}"
-
-          git tag "${VERSION}"
-          git push origin main
-          git push origin "${VERSION}"
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ secrets.RELEASE_TOKEN }}
+          add-paths: flake.lock
+          branch: flake-update
+          delete-branch: true
+          commit-message: 'chore: nix flake update'
+          title: 'chore: nix flake update'

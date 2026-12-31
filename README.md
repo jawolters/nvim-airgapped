@@ -4,6 +4,59 @@ Reproducible, air-gapped Neovim/LazyVim distribution. All plugins, language serv
 
 ---
 
+## Requirements
+
+- x86\_64 Linux with unprivileged user namespaces.
+- FUSE to run the AppImage directly. Without it, use `./nvim.AppImage --appimage-extract-and-run`.
+- No Nix on the target machine.
+- Optional, from the host: `p4` (Perforce), `opencode` (agent chat), a toolchain.
+
+## Usage
+
+Run `./nvim.AppImage`. Your configuration lives in `~/.config/nvim` (`lua/config/`, `lua/plugins/`); add plugins from disk with `{ dir = "/path/to/plugin" }`. With home-manager, `homeManagerModules.default` (`hm-module.nix`) installs the package and can link that directory.
+
+Active LazyVim extras: `dap.core`, `lang.python`, `lang.clangd`, `lang.go`, `lang.cmake`, `test.core`, `util.mini-hipatterns`. `:LazyExtras` only offers extras whose plugins are all in the image.
+
+**Files written outside your configuration:** `~/.local/share/nvim/site/parser` and `site/queries` are links to the bundled tree-sitter files. An empty directory there is replaced; a non-empty one is kept, and nvim warns that it hides the bundled parsers.
+
+### PATH
+
+Editor tools (language servers, formatters, `rg`, `fd`, `lazygit`, ...) come before the host's `PATH`. Project tools (compilers, `cmake`, `make`, `python3`, `git`, ...) come after it, so the host's are used and the bundled ones are only a fallback. `LD_LIBRARY_PATH` is not changed.
+
+Build directories configured from an older release may still point to a `cmake` in `/nix/store`; delete their `CMakeCache.txt` once.
+
+### CMake
+
+cmake-tools uses `cmakeExecutable` from `CMakePresets.json` / `CMakeUserPresets.json` if they name exactly one, else the `cmake` on `PATH`. It does not reconfigure when you save `CMakeLists.txt`.
+
+clangd is started with `--compile-commands-dir` for the selected preset's build directory and restarted after `:CMakeGenerate`; no `compile_commands.json` is linked or copied into the source tree. An old link there can be deleted. Tools outside nvim that expected it need their own.
+
+### Debugging
+
+Keys are under `<leader>d`. codelldb stops on every thrown C++ exception. To turn that off, put this into a file in `~/.config/nvim/lua/plugins/`:
+
+```lua
+return {
+  { "mfussenegger/nvim-dap", opts = function() require("dap").defaults.codelldb.exception_breakpoints = {} end },
+}
+```
+
+**Attaching to processes started outside nvim does not work** (`Operation not permitted`): the AppImage runs in its own user namespace, and the kernel forbids ptrace across it. Start the process from nvim instead.
+
+### Perforce
+
+With `p4` on `PATH`, vim-signify shows change markers and vim-vp4 provides `:Vp4Annotate`, `:Vp4Diff`, `:Vp4Filelog`, `:Vp4Describe`, `:Vp4Edit` and `:Vp4Revert`.
+
+### Agent chat
+
+`<leader>ac` toggles a CodeCompanion chat with `opencode` (ACP), which must be on `PATH`.
+
+### Bookmarks
+
+Set a mark with `ma` (this file) or `mA` (all files); it shows in the sign column and persists. `:MarksListAll` lists them.
+
+---
+
 ## Building
 
 ### Prerequisites
@@ -41,7 +94,16 @@ nix flake update
 nix build .#appimage --print-build-logs
 ```
 
-The monthly CI workflow (`update-plugins.yml`) does this automatically and deploys new releases if the plugins have changed.
+The monthly CI workflow (`update-plugins.yml`) does this and opens a pull request. Merging it (keep the title in the merge commit) releases, if the tests are green.
+
+`nix-appimage` is pinned in `flake.nix` until [ralismark/nix-appimage#31](https://github.com/ralismark/nix-appimage/pull/31) is merged.
+
+### Test
+
+```bash
+nix flake check                 # behaviour, README inventory, workflow cron
+tests/smoke.sh nvim.AppImage    # starts it in a container without Nix (ENGINE=podman)
+```
 
 ---
 
@@ -84,7 +146,7 @@ The monthly CI workflow (`update-plugins.yml`) does this automatically and deplo
 | tokyonight.nvim | https://github.com/folke/tokyonight.nvim | Apache-2.0 | 8.0k | By folke |
 | vscode.nvim | https://github.com/Mofiqul/vscode.nvim | MIT | 965 | |
 | onedark.nvim | https://github.com/navarasu/onedark.nvim | MIT | 2.0k | |
-| catppuccin.nvim | https://github.com/catppuccin/nvim | MIT | 7.3k | Referenced by LazyVim extras |
+| catppuccin-nvim | https://github.com/catppuccin/nvim | MIT | 7.3k | Referenced by LazyVim extras |
 | bufferline.nvim | https://github.com/akinsho/bufferline.nvim | GPL-3.0 | 4.3k | ⚠ Inactive (last push Jan 2025) |
 | lualine.nvim | https://github.com/nvim-lualine/lualine.nvim | MIT | 7.9k | |
 | neo-tree.nvim | https://github.com/nvim-neo-tree/neo-tree.nvim | MIT | 5.4k | |
@@ -108,6 +170,7 @@ The monthly CI workflow (`update-plugins.yml`) does this automatically and deplo
 | trouble.nvim | https://github.com/folke/trouble.nvim | Apache-2.0 | 6.7k | By folke |
 | todo-comments.nvim | https://github.com/folke/todo-comments.nvim | Apache-2.0 | 4.1k | By folke |
 | persistence.nvim | https://github.com/folke/persistence.nvim | Apache-2.0 | 974 | By folke |
+| marks.nvim | https://github.com/chentoast/marks.nvim | MIT | — | Marks in the sign column |
 | harpoon2 | https://github.com/ThePrimeagen/harpoon | MIT | 9.0k | By ThePrimeagen |
 | nvim-surround | https://github.com/kylechui/nvim-surround | MIT | 4.2k | |
 | yanky.nvim | https://github.com/gbprod/yanky.nvim | MIT | 1.2k | |
@@ -120,8 +183,6 @@ The monthly CI workflow (`update-plugins.yml`) does this automatically and deplo
 | Plugin | URL | License | Stars | Notes |
 |---|---|---|---|---|
 | nvim-lspconfig | https://github.com/neovim/nvim-lspconfig | Apache-2.0 | 13.5k | Official Neovim project |
-| mason.nvim | https://github.com/williamboman/mason.nvim | Apache-2.0 | 10.2k | ⚠ Transferred to mason-org/mason.nvim |
-| mason-lspconfig.nvim | https://github.com/williamboman/mason-lspconfig.nvim | Apache-2.0 | 3.9k | ⚠ Transferred to mason-org/mason-lspconfig.nvim |
 | blink.cmp | https://github.com/saghen/blink.cmp | MIT | 6.2k | LazyVim default completion since v14 |
 | LuaSnip | https://github.com/L3MON4D3/LuaSnip | Apache-2.0 | 4.3k | |
 | friendly-snippets | https://github.com/rafamadriz/friendly-snippets | MIT | 2.7k | |
@@ -134,9 +195,9 @@ The monthly CI workflow (`update-plugins.yml`) does this automatically and deplo
 
 | Plugin | URL | License | Stars | Notes |
 |---|---|---|---|---|
-| nvim-treesitter | https://github.com/nvim-treesitter/nvim-treesitter | Apache-2.0 | 13.7k | ⚠ Archived — parsers now ship with Neovim core; official nvim-treesitter org |
+| nvim-treesitter | https://github.com/nvim-treesitter/nvim-treesitter | Apache-2.0 | 13.7k | ⚠ Archived; the image ships all parsers and queries, built by Nix |
 | nvim-treesitter-textobjects | https://github.com/nvim-treesitter/nvim-treesitter-textobjects | Apache-2.0 | 2.7k | Official nvim-treesitter org |
-| nvim-treesitter-context | https://github.com/nvim-treesitter/nvim-treesitter-context | GPL-3.0 | 3.2k | Official nvim-treesitter org |
+| nvim-treesitter-context | https://github.com/nvim-treesitter/nvim-treesitter-context | MIT | 3.2k | Official nvim-treesitter org |
 
 ### Plugins - Git
 
@@ -145,6 +206,8 @@ The monthly CI workflow (`update-plugins.yml`) does this automatically and deplo
 | gitsigns.nvim | https://github.com/lewis6991/gitsigns.nvim | MIT | 6.7k | |
 | diffview.nvim | https://github.com/sindrets/diffview.nvim | GPL-3.0 | ~5.5k | |
 | neogit | https://github.com/NeogitOrg/neogit | MIT | ~5.3k | |
+| vim-signify | https://github.com/mhinz/vim-signify | MIT | — | Perforce change markers |
+| vim-vp4 | https://github.com/ngemily/vim-vp4 | GPL-3.0 | — | Perforce commands |
 | vim-fugitive | https://github.com/tpope/vim-fugitive | Vim[1] | ~21.6k | By tpope (Vim legend) |
 | lazygit.nvim | https://github.com/kdheepak/lazygit.nvim | MIT | ~2.2k | |
 
@@ -174,6 +237,12 @@ The monthly CI workflow (`update-plugins.yml`) does this automatically and deplo
 | nvim-ts-autotag | https://github.com/windwp/nvim-ts-autotag | MIT | ~2.1k | |
 | venv-selector.nvim | https://github.com/linux-cultist/venv-selector.nvim | MIT | ~755 | |
 
+### Plugins - AI
+
+| Plugin | URL | License | Stars | Notes |
+|---|---|---|---|---|
+| codecompanion.nvim | https://github.com/olimorris/codecompanion.nvim | Apache-2.0 | — | Chat with ACP agents; agent not bundled |
+
 ### System tools (bundled via Nix)
 
 | Tool | URL | License | Stars | Notes |
@@ -201,6 +270,32 @@ The monthly CI workflow (`update-plugins.yml`) does this automatically and deplo
 | ripgrep | https://github.com/BurntSushi/ripgrep | Unlicense OR MIT | ~62.3k | |
 | fd | https://github.com/sharkdp/fd | Apache-2.0 OR MIT | ~42.5k | By sharkdp |
 | GCC | https://gcc.gnu.org | GPL-3.0 with GCC Runtime Library Exception | — | GNU project |
+| bash-language-server | https://github.com/bash-lsp/bash-language-server | MIT | — |  |
+| vscode-langservers-extracted | https://github.com/hrsh7th/vscode-langservers-extracted | MIT | — | JSON language server |
+| lua-language-server | https://github.com/LuaLS/lua-language-server | MIT | — |  |
+| yaml-language-server | https://github.com/redhat-developer/yaml-language-server | MIT | — |  |
+| nil | https://github.com/oxalica/nil | MIT OR Apache-2.0 | — | Nix language server |
+| go | https://go.dev | BSD-3-Clause | — | Fallback toolchain |
+| shfmt | https://github.com/mvdan/sh | BSD-3-Clause | — |  |
+| vscode-lldb-adapter | https://github.com/vadimcn/codelldb | MIT | — | codelldb |
+| tree-sitter | https://github.com/tree-sitter/tree-sitter | MIT | — | CLI |
+| ast-grep | https://github.com/ast-grep/ast-grep | MIT | — |  |
+| chafa | https://hpjansson.org/chafa/ | LGPL-3.0-or-later | — |  |
+| viu | https://github.com/atanunq/viu | MIT | — |  |
+| ueberzugpp | https://github.com/jstkdng/ueberzugpp | GPL-3.0-or-later | — |  |
+| mermaid-cli | https://github.com/mermaid-js/mermaid-cli | MIT | — | Brings Chromium (BSD-3-Clause and others) |
+| imagemagick | https://imagemagick.org | ImageMagick | — |  |
+| ghostscript | https://www.ghostscript.com | **AGPL-3.0-or-later** | — |  |
+| tectonic | https://github.com/tectonic-typesetting/tectonic | MIT | — |  |
+| gnumake | https://www.gnu.org/software/make/ | GPL-3.0-or-later | — |  |
+| just | https://github.com/casey/just | CC0-1.0 | — |  |
+| python3 | https://www.python.org | Python-2.0 | — |  |
+| nodejs | https://nodejs.org | MIT | — |  |
+| fish | https://fishshell.com | GPL-2.0 | — | fish_indent |
+| gnutar | https://www.gnu.org/software/tar/ | GPL-3.0-or-later | — |  |
+| gzip | https://www.gnu.org/software/gzip/ | GPL-3.0-or-later | — |  |
+| unzip | http://infozip.sourceforge.net | Info-ZIP | — |  |
+| curl | https://curl.se | curl | — |  |
 
 ---
 

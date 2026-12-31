@@ -39,6 +39,9 @@ jobs:
           extra_nix_config: |
             experimental-features = nix-command flakes
 
+      - name: Test
+        run: nix flake check --print-build-logs
+
       - name: Build AppImage
         run: |
           nix build .#appimage \
@@ -77,6 +80,11 @@ jobs:
           echo "| flake.lock sha256 | \`$LOCK_HASH\` |" >> "$GITHUB_STEP_SUMMARY"
           echo "| Nix store path | \`$APPIMAGE_SRC\` |" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Smoke test on a system without Nix
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          tests/smoke.sh "${{ steps.artifact.outputs.path }}"
+
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.artifact.outputs.path }}
@@ -84,7 +92,9 @@ jobs:
           retention-days: 30
 
       - name: Create Release
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.release
+        if: >-
+          startsWith(github.ref, 'refs/tags/v') || inputs.release ||
+          (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, 'chore: nix flake update'))
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.artifact.outputs.version }}

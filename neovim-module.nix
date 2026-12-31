@@ -27,24 +27,15 @@ let
   ];
 in
 {
-  # snacks picker needs libsqlite3 for frecency/history
-  env.LD_LIBRARY_PATH = "${pkgs.sqlite.out}/lib";
-
-  # Link the Nix-built parsers/queries into nvim-treesitter's default
-  # (writable) install dir so it sees them as installed.
+  # Do not set LD_LIBRARY_PATH (or anything else programs started from nvim
+  # would inherit) for the sake of one plugin; see tests/spec.lua.
   extraConfigLuaPre = ''
-    do
-      local site = vim.fn.stdpath("data") .. "/site"
-      vim.fn.mkdir(site, "p")
-      for _, d in ipairs({ "parser", "queries" }) do
-        local dst, src = site .. "/" .. d, "${tsParsers}/" .. d
-        local st = vim.uv.fs_lstat(dst)
-        if st == nil or st.type == "link" then
-          if st then vim.uv.fs_unlink(dst) end
-          vim.uv.fs_symlink(src, dst)
-        end
-      end
-    end
+    _G.airgap = dofile("${./lua/airgap.lua}")
+    airgap.link_parsers("${tsParsers}")
+  '';
+
+  extraConfigLuaPost = ''
+    airgap.restrict_extras()
   '';
 
   extraLuaPackages = ps: [ ps.jsregexp ];
@@ -157,6 +148,9 @@ in
       vim-fugitive      # :G command, time-tested complement to neogit
       lazygit-nvim      # floating lazygit TUI (<leader>gg)
 
+      # -- Perforce (only loaded if the host has p4) -----------------------
+      vim-signify       # change markers in the sign column
+      vim-vp4           # :Vp4Annotate, :Vp4Diff, :Vp4Filelog, :Vp4Edit, ...
 
       # -- Language: Python ------------------------------------------------
       nvim-dap-python   # DAP adapter - connects debugpy to nvim-dap
@@ -175,6 +169,7 @@ in
 
       # -- Navigation ------------------------------------------------------
       harpoon2          # pin files, instant jump <leader>1-5
+      marks-nvim        # marks/bookmarks shown in the sign column
       fzf-lua           # faster fuzzy finder (complement/alternative to telescope)
 
       # -- Editing ---------------------------------------------------------
@@ -197,6 +192,9 @@ in
 
       # -- UI --------------------------------------------------------------
       render-markdown-nvim  # render headers/tables/code blocks inline
+
+      # -- AI --------------------------------------------------------------
+      codecompanion-nvim    # chat with ACP agents (opencode, ...) - agent binary not bundled
     ];
 
     settings = {
@@ -212,6 +210,9 @@ in
       # require("lazy").setup() needed, which avoids the "resourcing" warning.
       spec = [
         { "__unkeyed-1" = "LazyVim/LazyVim"; import = "lazyvim.plugins"; }
+
+        # Debugging: <leader>d keys, :Dap* commands and the UI
+        { import = "lazyvim.plugins.extras.dap.core"; }
 
         # Language extras - each activates LSP keymaps, formatters,
         # DAP launch configs and treesitter parsers for that language.
@@ -257,11 +258,11 @@ in
         { "__unkeyed-1" = "linux-cultist/venv-selector.nvim"; dir = "${pkgs.vimPlugins.venv-selector-nvim}"; }
         { "__unkeyed-1" = "fredrikaverpil/neotest-golang"; dir = "${pkgs.vimPlugins.neotest-golang}"; }
 
-        # nvim-dap's Lua module is require("dap"), not require("nvim-dap").
-        # lazy's auto-config tries require("nvim-dap").setup() which is nil.
-        # Provide an explicit no-op so it wins over any auto-generated entry.
-        { "__unkeyed-1" = "mfussenegger/nvim-dap"; config = { __raw = "function() end"; }; }
-
+        # mason-nvim-dap would try to download adapters
+        { "__unkeyed-1" = "jay-babu/mason-nvim-dap.nvim"; enabled = false; }
+        # "localhost" (the clangd extra's default) does not connect on RHEL
+        { "__unkeyed-1" = "mfussenegger/nvim-dap";
+          opts.__raw = ''function() require("dap").adapters.codelldb.host = "127.0.0.1" end''; }
 
         # lualine's symbols breadcrumb calls require("trouble").statusline() at
         # config time, before trouble's sources are on the rtp - load it eagerly.
@@ -281,14 +282,61 @@ in
             clangd.filetypes = [ "c" "cpp" "objc" "objcpp" "cuda" "proto" ];
           }; }
 
-        { "__unkeyed-1" = "folke/snacks.nvim"; opts = { image.enabled = true; statuscolumn.enabled = true; }; }
+        { "__unkeyed-1" = "neovim/nvim-lspconfig";
+          opts.__raw = ''
+            function(_, opts)
+              opts.servers.clangd.cmd = airgap.clangd_cmd(opts.servers.clangd.cmd)
+            end''; }
+
+        { "__unkeyed-1" = "folke/snacks.nvim";
+          opts = {
+            image.enabled = true;
+            statuscolumn.enabled = true;
+            picker.db.sqlite3_path = "${pkgs.sqlite.out}/lib/libsqlite3.so";
+          }; }
+
+        { "__unkeyed-1" = "Civitasv/cmake-tools.nvim";
+          opts.__raw = ''
+            function(_, opts)
+              opts.cmake_command = airgap.cmake_command(vim.uv.cwd())
+              -- never (re)configure a build directory behind the user's back
+              opts.cmake_regenerate_on_save = false
+              -- no compile_commands.json link in the source tree
+              opts.cmake_compile_commands_options = { action = "lsp" }
+              require("cmake-tools").compile_commands_from_lsp = airgap.restart_clangd
+            end''; }
+
+        { "__unkeyed-1" = "chentoast/marks.nvim"; event = "VeryLazy"; opts = { }; }
+
+        { "__unkeyed-1" = "mhinz/vim-signify";
+          cond.__raw = ''vim.fn.executable("p4") == 1'';
+          event = [ "BufReadPre" "BufNewFile" ];
+          # gitsigns already covers git
+          init.__raw = ''function() vim.g.signify_skip = { vcs = { allow = { "perforce" } } } end''; }
+        { "__unkeyed-1" = "ngemily/vim-vp4";
+          cond.__raw = ''vim.fn.executable("p4") == 1'';
+          lazy = false; }
+
+        # AI chat over ACP. The agent is an external CLI found on PATH
+        # (default: `opencode acp`); nothing is downloaded at runtime.
+        { "__unkeyed-1" = "olimorris/codecompanion.nvim";
+          cmd  = [ "CodeCompanion" "CodeCompanionChat" "CodeCompanionActions" "CodeCompanionCmd" ];
+          keys = [
+            { "__unkeyed-1" = "<leader>ac"; "__unkeyed-2" = "<cmd>CodeCompanionChat Toggle<cr>"; mode = [ "n" "v" ]; desc = "Toggle CodeCompanion chat"; }
+            { "__unkeyed-1" = "<leader>aa"; "__unkeyed-2" = "<cmd>CodeCompanionActions<cr>";     mode = [ "n" "v" ]; desc = "CodeCompanion actions"; }
+            { "__unkeyed-1" = "ga";         "__unkeyed-2" = "<cmd>CodeCompanionChat Add<cr>";    mode = "v";         desc = "Add selection to CodeCompanion chat"; }
+          ];
+          opts.interactions.chat.adapter = "opencode"; }
+
         { "__unkeyed-1" = "MeanderingProgrammer/render-markdown.nvim"; opts.latex.enabled = false; }
         { "__unkeyed-1" = "stevearc/overseer.nvim";
           opts.disable_template_modules = map (n: "^overseer%.template%.${n}$")
             [ "cargo" "cargo%-make" "composer" "deno" "devenv" "mage" "mise" "mix" "rake" "task" "tox" ];  }
 
-        # User overrides from XDG_CONFIG_HOME/nvim/lua/plugins/
-        { import = "plugins"; }
+        # User overrides from XDG_CONFIG_HOME/nvim/lua/plugins/.
+        # Skipped when no such module exists, otherwise lazy.nvim reports
+        # 'No specs found for module "plugins"' at every startup.
+        { import = "plugins"; cond.__raw = "airgap.has_user_plugins"; }
       ];
     };
   };
@@ -327,70 +375,67 @@ in
   };
 
   # -- Extra runtime dependencies available on $PATH inside nvim ----------
-  # These go into the wrapper's PATH - not Mason network downloads.
+  # Split by role. Editor tools go in front of the host PATH: nvim needs these
+  # exact versions.
   extraPackages = with pkgs; [
     # -- General formatters / linters --------------------------------------
     stylua
     pkgs.nixfmt
     prettier
     shellcheck
+    shfmt
 
-    # -- Python ------------------------------------------------------------
+    # -- Language servers and helpers --------------------------------------
     pyright                         # LSP binary (also referenced by plugins.lsp)
     ruff                            # fast linter + formatter (replaces black/isort/flake8)
     python3Packages.debugpy         # DAP backend for nvim-dap-python
-    python3                         # needed by some plugins at startup
-
-    # -- C / C++ -----------------------------------------------------------
     clang-tools                     # provides clangd + clang-format + clang-tidy
-    lldb                            # DAP backend (lldb-vscode / codelldb adapter)
-    cmake                           # build system, understood by clangd via compile_commands.json
-    bear                            # generates compile_commands.json from make/cmake invocations
     neocmakelsp                     # LSP binary for CMakeLists.txt (used by extras.lang.cmake)
-
-    # -- Go ----------------------------------------------------------------
     gopls                           # LSP binary
-    delve                           # DAP backend for nvim-dap-go
     gofumpt                         # stricter gofmt (used by conform-nvim)
     gotools                         # provides goimports, godoc, etc.
+    vscode-extensions.vadimcn.vscode-lldb.adapter  # codelldb for DAP
+    tree-sitter                     # nvim-treesitter (main) requires the CLI; LazyVim would otherwise try mason
 
-    # -- Git ---------------------------------------------------------------
-    git
+    # -- Used by plugins ---------------------------------------------------
     lazygit                         # TUI, opened by lazygit-nvim plugin
-
-    # -- Perforce ----------------------------------------------------------
-    # p4 (Helix Core CLI) is not in nixpkgs. Install it via your OS package
-    # manager or org tooling and ensure it is on PATH when running nvim.
-    # vim-perforce will find it automatically once p4 is available.
-
-    # -- fzf-lua -----------------------------------------------------------
     fzf                             # fzf binary used by fzf-lua
     bat                             # syntax-highlighted file preview in fzf-lua
-
-    # -- Tool deps ---------------------------------------------------------
     ripgrep
     fd
-    gcc                             # treesitter parser compilation (fallback)
-    # self-contained: nothing may be assumed on the host
-    gnutar
-    gzip
-    unzip
-    curl
-    fish                            # fish_indent for conform
+    ast-grep
     chafa
     viu
     ueberzugpp
-    ast-grep
-    shfmt
     mermaid-cli
     imagemagick
     ghostscript
     tectonic
+  ];
+
+  # nixvim adds git and go on its own, in front; put them behind the host's as well
+  dependencies.git.packageFallback = true;
+  dependencies.go.packageFallback = true;
+
+  # Project tools go behind the host PATH: builds and the terminal must use the
+  # host's toolchain, these are only a fallback for hosts without one.
+  # p4 is not in nixpkgs and always comes from the host.
+  extraPackagesAfter = with pkgs; [
+    gcc                             # also the fallback for compiling parsers
     gnumake
+    cmake
     just
+    bear                            # generates compile_commands.json from make/cmake invocations
+    lldb
+    delve                           # DAP backend for nvim-dap-go
+    python3
     nodejs
-    vscode-extensions.vadimcn.vscode-lldb.adapter  # codelldb for DAP
-    tree-sitter                     # nvim-treesitter (main) requires the CLI; LazyVim would otherwise try mason
+    git
+    fish                            # fish_indent for conform
+    gnutar
+    gzip
+    unzip
+    curl
   ];
 
 }
